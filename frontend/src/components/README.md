@@ -1,0 +1,1 @@
+This folder contains the dashboard UI widgets used by the cyber security console.

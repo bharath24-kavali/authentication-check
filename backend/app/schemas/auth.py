@@ -24,6 +24,8 @@ class UserLogin(BaseModel):
     language: str = Field(default="en-US")
     canvas_fingerprint: str = Field(default="canvas")
     cookies_enabled: bool = True
+    captcha_id: str = Field(default="")
+    captcha_answer: str = Field(default="")
 
 
 class PasswordResetRequest(BaseModel):
@@ -39,6 +41,12 @@ class PasswordResetConfirm(BaseModel):
 class MFAVerifyRequest(BaseModel):
     username: str
     otp: str = Field(min_length=6, max_length=6)
+
+
+class CaptchaVerifyRequest(BaseModel):
+    username: str
+    captcha_id: str
+    captcha_answer: str = Field(min_length=1, max_length=32)
 
 
 class TokenResponse(BaseModel):
@@ -61,6 +69,21 @@ class AuthResponse(BaseModel):
     email_preview: str | None = None
     next_step: str | None = None
     challenge_code: str | None = None
+
+
+class CaptchaResponse(BaseModel):
+    challenge_id: str
+    captcha_image: str
+
+
+class CaptchaValidateRequest(BaseModel):
+    challenge_id: str
+    answer: str
+
+
+class CaptchaValidateResponse(BaseModel):
+    valid: bool
+    message: str
 
 
 class MeResponse(BaseModel):

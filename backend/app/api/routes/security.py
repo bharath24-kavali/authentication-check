@@ -16,7 +16,6 @@ from app.schemas.security import (
 )
 from app.services.alert_service import AlertService
 from app.services.ip_reputation import classify_ip
-from app.services.ml_service import get_model
 from app.services.risk_engine import evaluate_risk
 
 router = APIRouter(prefix="/security", tags=["security"])
@@ -206,6 +205,8 @@ def audit_logs(db: Session = Depends(get_db), limit: int = Query(100, ge=1, le=2
 
 @router.get("/dashboard/model-status")
 def model_status():
+    from app.services.ml_service import get_model
+
     model = get_model()
     return {"loaded": model.is_trained, "artifact": "risk_model.joblib"}
 

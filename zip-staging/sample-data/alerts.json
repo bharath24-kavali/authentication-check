@@ -1,0 +1,16 @@
+[
+  {
+    "alert_type": "credential_stuffing",
+    "severity": "high",
+    "message": "Multiple failed logins detected for john",
+    "source_ip": "185.44.1.13",
+    "risk_score": 78
+  },
+  {
+    "alert_type": "unknown_device",
+    "severity": "medium",
+    "message": "New device detected for admin",
+    "source_ip": "10.0.0.15",
+    "risk_score": 44
+  }
+]

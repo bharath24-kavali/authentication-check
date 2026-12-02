@@ -8,6 +8,10 @@ from app.db.session import get_db
 from app.models import LoginEvent, TrustedDevice, User
 from app.schemas.auth import (
     AuthResponse,
+    CaptchaVerifyRequest,
+    CaptchaResponse,
+    CaptchaValidateRequest,
+    CaptchaValidateResponse,
     MFAVerifyRequest,
     MeResponse,
     PasswordResetConfirm,
@@ -19,9 +23,9 @@ from app.schemas.auth import (
 from app.services.alert_service import AlertService
 from app.services.device_service import build_fingerprint, infer_browser, infer_device_type, infer_os
 from app.services.ip_reputation import classify_ip
-from app.services.ml_service import get_model
 from app.services.risk_engine import evaluate_risk
 from app.services.security_utils import create_access_token, generate_otp, hash_password, hash_token, secure_compare, verify_password
+from app.services.captcha_service import get_captcha_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -154,6 +158,14 @@ def login(payload: UserLogin, request: Request, db: Session = Depends(get_db)):
         )
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
 
+    if not payload.captcha_id or not payload.captcha_answer.strip():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="CAPTCHA is required before login")
+    if not get_captcha_service().validate(payload.captcha_id, payload.captcha_answer):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired CAPTCHA. Please refresh and try again.",
+        )
+
     trusted_device = (
         db.query(TrustedDevice)
         .filter(TrustedDevice.user_id == user.id, TrustedDevice.fingerprint == device_fingerprint)
@@ -204,6 +216,8 @@ def login(payload: UserLogin, request: Request, db: Session = Depends(get_db)):
         ip_reputation=ip_info,
     )
 
+    from app.services.ml_service import get_model
+
     model = get_model()
     ml_score, ml_details = model.predict_risk_score(
         {
@@ -225,8 +239,8 @@ def login(payload: UserLogin, request: Request, db: Session = Depends(get_db)):
         action_taken = "mfa"
         login_result = "mfa_required"
     elif combined_score >= 31:
-        action_taken = "captcha"
-        login_result = "captcha_required"
+        action_taken = "allow"
+        login_result = "success"
     else:
         action_taken = "allow"
         login_result = "success"
@@ -280,69 +294,6 @@ def login(payload: UserLogin, request: Request, db: Session = Depends(get_db)):
             requires_mfa=False,
             requires_captcha=False,
             message="Login successful",
-            risk_factors=risk_factors,
-        )
-
-    if action_taken == "captcha":
-        otp = generate_otp()
-        _store_challenge(
-            user.username,
-            "captcha",
-            otp,
-            datetime.utcnow() + timedelta(minutes=10),
-            {
-                "browser": browser,
-                "operating_system": operating_system,
-                "device_type": device_type,
-                "ip_address": payload.ip_address,
-                "country": payload.country,
-                "timezone": payload.timezone,
-                "user_agent": user_agent,
-                "device_fingerprint": device_fingerprint,
-                "risk_score": combined_score,
-                "risk_level": "suspicious",
-            },
-        )
-        AlertService(db).create_alert(
-            user=user,
-            alert_type="captcha_request",
-            severity="medium",
-            message=f"CAPTCHA required for {user.username}",
-            source_ip=payload.ip_address,
-            risk_score=combined_score,
-        )
-        db.add(
-            LoginEvent(
-                user_id=user.id,
-                username=user.username,
-                failed_login_count=user.failed_login_count,
-                successful_login_count=0,
-                browser=browser,
-                operating_system=operating_system,
-                device_type=device_type,
-                ip_address=payload.ip_address,
-                country=payload.country,
-                timezone=payload.timezone,
-                user_agent=user_agent,
-                device_fingerprint=device_fingerprint,
-                risk_score=combined_score,
-                risk_level="suspicious",
-                login_result=login_result,
-                action_taken=action_taken,
-            )
-        )
-        db.commit()
-        return TokenResponse(
-            access_token="",
-            user_id=user.id,
-            username=user.username,
-            risk_score=combined_score,
-            risk_level="suspicious",
-            action_taken=action_taken,
-            requires_mfa=False,
-            requires_captcha=True,
-            message="CAPTCHA required before login can continue",
-            challenge_code=otp,
             risk_factors=risk_factors,
         )
 
@@ -442,26 +393,6 @@ def login(payload: UserLogin, request: Request, db: Session = Depends(get_db)):
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="High risk login blocked")
 
 
-@router.post("/verify-captcha", response_model=AuthResponse)
-def verify_captcha(payload: MFAVerifyRequest, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.username == payload.username).first()
-    if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    otp_record = _otp_store.get(payload.username)
-    if not otp_record or not otp_record.get("captcha"):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No CAPTCHA challenge found")
-    if otp_record["expires_at"] < datetime.utcnow():
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="CAPTCHA expired")
-    if not secure_compare(hash_token(payload.otp), otp_record["otp_hash"]):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid CAPTCHA")
-    token = create_access_token(subject=str(user.id))
-    _otp_store.pop(payload.username, None)
-    user.failed_login_count = 0
-    user.last_login_at = datetime.utcnow()
-    db.commit()
-    return AuthResponse(message="CAPTCHA verified", next_step=token)
-
-
 @router.post("/verify-mfa", response_model=AuthResponse)
 def verify_mfa(payload: MFAVerifyRequest, db: Session = Depends(get_db)):
     otp_record = _challenge_store.get(payload.username)
@@ -475,14 +406,17 @@ def verify_mfa(payload: MFAVerifyRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/verify-captcha", response_model=AuthResponse)
-def verify_captcha(payload: MFAVerifyRequest, db: Session = Depends(get_db)):
+def verify_captcha(payload: CaptchaVerifyRequest, db: Session = Depends(get_db)):
     otp_record = _challenge_store.get(payload.username)
     if not otp_record or otp_record.get("challenge_type") != "captcha":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No CAPTCHA challenge found")
     if otp_record["expires_at"] < datetime.utcnow():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="CAPTCHA expired")
-    if not secure_compare(hash_token(payload.otp), otp_record["otp_hash"]):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid CAPTCHA")
+    if not get_captcha_service().validate(payload.captcha_id, payload.captcha_answer):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired CAPTCHA. Please refresh and try again.",
+        )
     return _finalize_verified_login(db, payload.username, "captcha")
 
 
@@ -513,6 +447,25 @@ def reset_password(payload: PasswordResetConfirm, db: Session = Depends(get_db))
     user.reset_token_expires_at = None
     db.commit()
     return AuthResponse(message="Password updated successfully")
+
+
+@router.get("/captcha/generate", response_model=CaptchaResponse)
+def generate_captcha():
+    """Generate a new visual CAPTCHA challenge."""
+    captcha_svc = get_captcha_service()
+    challenge_id, svg_image = captcha_svc.generate()
+    return CaptchaResponse(challenge_id=challenge_id, captcha_image=svg_image)
+
+
+@router.post("/captcha/validate", response_model=CaptchaValidateResponse)
+def validate_captcha(payload: CaptchaValidateRequest):
+    """Validate a CAPTCHA answer (standalone endpoint for testing)."""
+    captcha_svc = get_captcha_service()
+    is_valid = captcha_svc.validate(payload.challenge_id, payload.answer)
+    return CaptchaValidateResponse(
+        valid=is_valid,
+        message="CAPTCHA verified" if is_valid else "Invalid or expired CAPTCHA",
+    )
 
 
 @router.get("/me", response_model=MeResponse)

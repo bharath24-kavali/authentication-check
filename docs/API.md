@@ -20,6 +20,7 @@ Request body:
 
 ### `POST /auth/login`
 Evaluates login risk and either allows access or triggers CAPTCHA/MFA/blocking.
+The visual CAPTCHA is required only when the risk engine returns `requires_captcha: true`.
 
 Request body:
 
@@ -43,6 +44,22 @@ Request body:
 
 ### `POST /auth/verify-mfa`
 Verifies the OTP challenge.
+
+### `POST /auth/verify-captcha`
+Completes a CAPTCHA challenge returned by `/auth/login`.
+
+Request body:
+
+```json
+{
+  "username": "admin",
+  "captcha_id": "challenge-id-from-/auth/captcha/generate",
+  "captcha_answer": "42"
+}
+```
+
+### `GET /auth/captcha/generate`
+Returns a visual math CAPTCHA challenge with its `challenge_id`.
 
 ### `POST /auth/forgot-password`
 Creates a password reset token.

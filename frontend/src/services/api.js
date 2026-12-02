@@ -85,6 +85,11 @@ export async function verifyCaptcha(payload) {
   return data;
 }
 
+export async function generateCaptcha() {
+  const { data } = await client.get('/auth/captcha/generate');
+  return data;
+}
+
 export async function sendChat(question) {
   const { data } = await client.post('/security/chatbot', { question });
   return data;

@@ -1,4 +1,0 @@
-username,login_time,failed_login_count,successful_login_count,browser,operating_system,device_type,ip_address,country,timezone,user_agent,device_fingerprint,risk_score,risk_level,login_result,action_taken
-admin,2026-07-27T08:00:00Z,0,1,Chrome,Windows,desktop,10.0.0.15,India,UTC+05:30,Mozilla/5.0 Chrome,seeded-fp-1,12,safe,success,allow
-john,2026-07-27T08:10:00Z,3,0,Firefox,Linux,desktop,185.44.1.13,Germany,UTC+01:00,Mozilla/5.0 Firefox,seeded-fp-2,78,attack,blocked,block
-sara,2026-07-27T08:15:00Z,1,0,Safari,macOS,laptop,104.21.1.99,United States,UTC-05:00,Mozilla/5.0 Safari,seeded-fp-3,63,attack,mfa_required,mfa

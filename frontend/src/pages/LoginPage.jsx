@@ -1,6 +1,6 @@
-import { ShieldCheck, LockKeyhole, UserRound } from 'lucide-react';
-import { useState } from 'react';
-import { submitLogin, verifyCaptcha, verifyMfa } from '../services/api';
+import { ShieldCheck, LockKeyhole, UserRound, RefreshCw } from 'lucide-react';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { submitLogin, verifyMfa, generateCaptcha } from '../services/api';
 
 const initialForm = {
   username: 'admin',
@@ -24,11 +24,64 @@ export default function LoginPage({ onAuthenticated }) {
   const [challenge, setChallenge] = useState(null);
   const [otp, setOtp] = useState('');
 
+  // CAPTCHA state
+  const [captchaId, setCaptchaId] = useState('');
+  const [captchaSvg, setCaptchaSvg] = useState('');
+  const [captchaAnswer, setCaptchaAnswer] = useState('');
+  const [captchaLoading, setCaptchaLoading] = useState(false);
+  const captchaRequestRef = useRef(0);
+
+  const loadCaptcha = useCallback(async () => {
+    const requestId = captchaRequestRef.current + 1;
+    captchaRequestRef.current = requestId;
+    setCaptchaLoading(true);
+    setCaptchaId('');
+    setCaptchaAnswer('');
+    setCaptchaSvg('');
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const data = await generateCaptcha();
+        if (requestId !== captchaRequestRef.current) {
+          return;
+        }
+        setCaptchaId(data.challenge_id);
+        setCaptchaSvg(data.captcha_image);
+        setCaptchaLoading(false);
+        return;
+      } catch (error) {
+        if (requestId !== captchaRequestRef.current) {
+          return;
+        }
+        if (attempt === 2) {
+          setStatus('CAPTCHA unavailable. Check that the backend is running and refresh to retry.');
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+      }
+    }
+    setCaptchaLoading(false);
+  }, []);
+
+  useEffect(() => {
+    loadCaptcha();
+  }, [loadCaptcha]);
+
   async function handleSubmit(event) {
     event.preventDefault();
+
+    if (!captchaId || !captchaAnswer.trim()) {
+      setStatus('Please solve the CAPTCHA before continuing.');
+      return;
+    }
+
     setStatus('Evaluating risk engine...');
     try {
-      const data = await submitLogin(form);
+      const data = await submitLogin({
+        ...form,
+        captcha_id: captchaId,
+        captcha_answer: captchaAnswer,
+      });
       const factors = data.risk_factors?.length ? ` Factors: ${data.risk_factors.join(', ')}.` : '';
       if (data.requires_mfa) {
         setChallenge('mfa');
@@ -40,21 +93,13 @@ export default function LoginPage({ onAuthenticated }) {
         );
         return;
       }
-      if (data.requires_captcha) {
-        setChallenge('captcha');
-        setOtp(data.challenge_code || '');
-        setStatus(
-          data.challenge_code
-            ? `Risk ${data.risk_score} (${data.risk_level}). CAPTCHA required. Use simulated code ${data.challenge_code}.${factors}`
-            : `Risk ${data.risk_score} (${data.risk_level}). CAPTCHA required.${factors}`,
-        );
-        return;
-      }
       setStatus(`Login granted. Risk ${data.risk_score} (${data.risk_level}).${factors}`);
       onAuthenticated(data);
     } catch (error) {
       const detail = error?.response?.data?.detail || 'Login blocked by the security engine';
       setStatus(detail);
+      // Refresh CAPTCHA on failure so user must solve a new one
+      loadCaptcha();
     }
   }
 
@@ -67,18 +112,6 @@ export default function LoginPage({ onAuthenticated }) {
       onAuthenticated({ access_token: data.next_step, username: form.username });
     } catch (error) {
       setStatus(error?.response?.data?.detail || 'Invalid OTP');
-    }
-  }
-
-  async function handleVerifyCaptcha(event) {
-    event.preventDefault();
-    try {
-      const data = await verifyCaptcha({ username: form.username, otp });
-      setStatus('CAPTCHA verified. Access granted.');
-      setChallenge(null);
-      onAuthenticated({ access_token: data.next_step, username: form.username });
-    } catch (error) {
-      setStatus(error?.response?.data?.detail || 'Invalid CAPTCHA');
     }
   }
 
@@ -140,7 +173,50 @@ export default function LoginPage({ onAuthenticated }) {
                 />
               )
             ))}
-            <button className="w-full rounded-xl bg-cyan-400 px-4 py-3 font-semibold text-slate-950 transition hover:bg-cyan-300">
+
+            {/* CAPTCHA Widget */}
+            <div className="rounded-2xl border border-slate-700/60 bg-slate-900/50 p-4">
+              <div className="flex items-center justify-between mb-3">
+                <p className="text-xs uppercase tracking-[0.2em] text-cyan-300 font-semibold">
+                  🛡️ Security Verification
+                </p>
+                <button
+                  type="button"
+                  onClick={loadCaptcha}
+                  disabled={captchaLoading}
+                  className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/50 px-3 py-1.5 text-xs text-slate-300 transition hover:border-cyan-400/40 hover:text-cyan-300 disabled:opacity-50"
+                  title="Load new CAPTCHA"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${captchaLoading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              </div>
+              <div className="flex justify-center mb-3">
+                {captchaSvg ? (
+                  <div
+                    className="rounded-xl border border-slate-700/40 overflow-hidden"
+                    dangerouslySetInnerHTML={{ __html: captchaSvg }}
+                  />
+                ) : (
+                  <div className="flex items-center justify-center h-[70px] w-[220px] rounded-xl border border-slate-700/40 bg-slate-950">
+                    <span className="text-xs text-slate-500">Loading CAPTCHA...</span>
+                  </div>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 mb-2">Solve the math problem shown above</p>
+              <input
+                value={captchaAnswer}
+                onChange={(e) => setCaptchaAnswer(e.target.value)}
+                className="w-full rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-sm text-white outline-none placeholder:text-slate-500 focus:border-cyan-400/60"
+                placeholder="Enter your answer"
+                autoComplete="off"
+              />
+            </div>
+
+            <button
+              disabled={captchaLoading || !captchaId || !captchaAnswer.trim()}
+              className="w-full rounded-xl bg-cyan-400 px-4 py-3 font-semibold text-slate-950 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-50"
+            >
               Run secure login
             </button>
           </form>
@@ -154,19 +230,6 @@ export default function LoginPage({ onAuthenticated }) {
               />
               <button className="rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-4 py-3 text-sm font-semibold text-emerald-200">
                 Verify OTP
-              </button>
-            </form>
-          )}
-          {challenge === 'captcha' && (
-            <form className="mt-6 flex gap-3" onSubmit={handleVerifyCaptcha}>
-              <input
-                value={otp}
-                onChange={(event) => setOtp(event.target.value)}
-                className="w-full rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-sm text-white outline-none focus:border-cyan-400/60"
-                placeholder="Enter CAPTCHA code"
-              />
-              <button className="rounded-xl border border-cyan-400/30 bg-cyan-400/10 px-4 py-3 text-sm font-semibold text-cyan-200">
-                Verify CAPTCHA
               </button>
             </form>
           )}

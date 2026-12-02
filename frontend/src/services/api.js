@@ -1,10 +1,11 @@
 import axios from 'axios';
 
 const client = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:8000/api',
+  baseURL:
+    import.meta.env.VITE_API_URL ||
+    'https://authentication-check-production.up.railway.app/api',
   timeout: 15000,
 });
-
 export async function fetchDashboardSummary() {
   const { data } = await client.get('/security/dashboard/summary');
   return data;
